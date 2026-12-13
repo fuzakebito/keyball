@@ -106,6 +106,34 @@ void matrix_scan_user(void) {
     pointing_device_keycode_handler(KC_BTN1, rapid.down);
 }
 
+static uint16_t magnitude16(int16_t value) {
+    return value < 0 ? 0u - (uint16_t)value : (uint16_t)value;
+}
+
+// Keep sub-tick motion until we can judge direction. Drop off-axis drift
+// before division so it cannot accumulate into an unwanted wheel tick.
+void keyball_on_apply_motion_to_mouse_scroll(keyball_motion_t *m, report_mouse_t *r, bool is_left) {
+    int16_t div = 1 << (keyball_get_scroll_div() - 1);
+    uint16_t x = magnitude16(m->x);
+    uint16_t y = magnitude16(m->y);
+    if (x < (uint16_t)div && y < (uint16_t)div) return;
+
+    if (!rapid.active) {
+        if (y <= x / 2) m->y = 0;
+        else if (x <= y / 2) m->x = 0;
+    }
+
+    // Keyball44 maps sensor Y to horizontal and inverted X to vertical.
+    int16_t h = m->y / div;
+    int16_t v = m->x / div;
+    m->y %= div;
+    m->x %= div;
+    h = MIN(MAX(h, -127), 127);
+    v = MIN(MAX(v, -127), 127);
+    r->h = is_left ? -h : h;
+    r->v = is_left ? v : -v;
+}
+
 report_mouse_t pointing_device_task_user(report_mouse_t report) {
     if (rapid.active) {
         int16_t rate = rapid.rate + report.v;
