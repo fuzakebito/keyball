@@ -65,14 +65,19 @@ static struct {
     uint16_t last, phase;
 } rapid = {.rate = 30};
 
+static int16_t scroll_remainder;
+
 static void set_rapid(bool active, layer_state_t state) {
     if (active != rapid.active) {
+        scroll_remainder = 0;
         rapid.active = rapid.down = active;
         rapid.last = timer_read();
         rapid.phase = 0;
         pointing_device_keycode_handler(KC_BTN1, active);
     }
-    keyball_set_scroll_mode(active || get_highest_layer(state) == NAV);
+    bool scroll = active || get_highest_layer(state) == NAV;
+    if (!scroll) scroll_remainder = 0;
+    keyball_set_scroll_mode(scroll);
 }
 
 layer_state_t layer_state_set_user(layer_state_t state) {
@@ -110,28 +115,33 @@ static uint16_t magnitude16(int16_t value) {
     return value < 0 ? 0u - (uint16_t)value : (uint16_t)value;
 }
 
-// Keep sub-tick motion until we can judge direction. Drop off-axis drift
-// before division so it cannot accumulate into an unwanted wheel tick.
 void keyball_on_apply_motion_to_mouse_scroll(keyball_motion_t *m, report_mouse_t *r, bool is_left) {
+    static bool last_horizontal;
     int16_t div = 1 << (keyball_get_scroll_div() - 1);
+    if (rapid.active) m->y = 0; // Rate adjustment uses only sensor X.
     uint16_t x = magnitude16(m->x);
     uint16_t y = magnitude16(m->y);
     if (x < (uint16_t)div && y < (uint16_t)div) return;
 
-    if (!rapid.active) {
-        if (y <= x / 2) m->y = 0;
-        else if (x <= y / 2) m->x = 0;
-    }
+    bool horizontal = y > x;
+    bool negative = (horizontal ? m->y : m->x) < 0;
+    uint16_t major = MAX(x, y);
+    uint16_t minor = MIN(x, y);
+    // Full speed through 2:1, fading to zero at 1:1.
+    if (minor > major / 2) major = 2 * (major - minor);
+
+    // Keep wheel fractions out of the next direction measurement.
+    m->x = m->y = 0;
+    if (horizontal != last_horizontal) scroll_remainder = 0;
+    last_horizontal = horizontal;
+    int16_t amount = MIN(major, (uint16_t)(127 * div));
+    int16_t total = scroll_remainder + (negative ? -amount : amount);
+    scroll_remainder = total % div;
+    int16_t ticks = total / div;
 
     // Keyball44 maps sensor Y to horizontal and inverted X to vertical.
-    int16_t h = m->y / div;
-    int16_t v = m->x / div;
-    m->y %= div;
-    m->x %= div;
-    h = MIN(MAX(h, -127), 127);
-    v = MIN(MAX(v, -127), 127);
-    r->h = is_left ? -h : h;
-    r->v = is_left ? v : -v;
+    if (horizontal) r->h = is_left ? -ticks : ticks;
+    else r->v = is_left ? ticks : -ticks;
 }
 
 report_mouse_t pointing_device_task_user(report_mouse_t report) {
